@@ -17,6 +17,8 @@ on:
 env:
   OPENWRT_DIR: /home/runner/build/op
   DIFFCONFIG: diffconfig
+  TOOLCHAIN_DIR: /home/runner/build/tools
+  LLVM_DIR: /home/runner/build/llvm
 
 jobs:
   build:
@@ -67,21 +69,45 @@ jobs:
           sudo -E apt-get -qq autoremove --purge
           sudo -E apt-get -qq clean
 
+      - name: 缓存工具链与 LLVM
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.TOOLCHAIN_DIR }}
+            ${{ env.LLVM_DIR }}
+          key: toolchain-llvm-rockchip-armv8-gcc14.4.0-llvm22.1.3
+          restore-keys: |
+            toolchain-llvm-rockchip-armv8-
+
       - name: 下载并解压官方工具链
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
         run: |
-          mkdir -p /home/runner/build/{tools,llvm}
+          mkdir -p ${{ env.TOOLCHAIN_DIR }} ${{ env.LLVM_DIR }}
           axel -n 8 -o /tmp/tool.tar.zst \
             https://downloads.immortalwrt.org/snapshots/targets/rockchip/armv8/immortalwrt-toolchain-rockchip-armv8_gcc-14.4.0_musl.Linux-x86_64.tar.zst
           axel -n 8 -o /tmp/ll.tar.zst \
             https://downloads.immortalwrt.org/snapshots/targets/rockchip/armv8/llvm-bpf-22.1.3.Linux-x86_64.tar.zst
-          tar --zstd -xf /tmp/ll.tar.zst --strip-components=1 -C /home/runner/build/llvm 
-          tar --zstd -xf /tmp/tool.tar.zst --strip-components=2 -C /home/runner/build/tools --wildcards '*/toolchain-*'
-          rm -rf /tmp/*.tar.zst 
+          tar --zstd -xf /tmp/ll.tar.zst --strip-components=1 -C ${{ env.LLVM_DIR }}
+          tar --zstd -xf /tmp/tool.tar.zst --strip-components=2 -C ${{ env.TOOLCHAIN_DIR }} --wildcards '*/toolchain-*'
+          rm -rf /tmp/*.tar.zst
 
       - name: 克隆 OpenWrt 主线源码
         run: |
           git clone -b master --single-branch --depth=1 --filter=blob:none \
             https://github.com/immortalwrt/immortalwrt.git ${{ env.OPENWRT_DIR }}
+
+      - name: 缓存 feeds 与下载源码包
+        id: cache-feeds-dl
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.OPENWRT_DIR }}/feeds
+            ${{ env.OPENWRT_DIR }}/dl
+          key: feeds-dl-${{ github.ref_name }}-${{ hashFiles('diffconfig', 'kconfig') }}
+          restore-keys: |
+            feeds-dl-${{ github.ref_name }}-
+            feeds-dl-
 
       - name: 更新并安装 feeds
         working-directory: ${{ env.OPENWRT_DIR }}
@@ -95,7 +121,7 @@ jobs:
           cp ${{ github.workspace }}/kconfig ${{ env.OPENWRT_DIR }}/target/linux/rockchip/armv8/config-6.18
           cp ${{ github.workspace }}/diffconfig ${{ env.OPENWRT_DIR }}/.config
           ./scripts/ext-toolchain.sh \
-            --toolchain /home/runner/build/tools/ \
+            --toolchain ${{ env.TOOLCHAIN_DIR }}/ \
             --overwrite-config \
             --config rockchip/armv8
           make defconfig
